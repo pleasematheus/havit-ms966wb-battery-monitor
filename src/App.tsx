@@ -115,7 +115,7 @@ const initialSnapshot: BatterySnapshot = {
   lastKnownPercentage: null,
   charging: null,
   status: "sleeping",
-  message: "Consultando o receptor USB…",
+  message: "Consultando o mouse…",
   updatedAt: Date.now(),
   lastSuccessAt: null,
 }
@@ -600,7 +600,7 @@ function batterySourceLabel(snapshot: BatterySnapshot): string {
   }
   if (snapshot.charging === true) return "Cabo USB conectado"
   if (snapshot.charging === false) return "Funcionando pela bateria"
-  return "Leitura atual do receptor"
+  return "Leitura via USB"
 }
 
 function batteryLabel(level: number): string {
