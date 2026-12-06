@@ -12,6 +12,7 @@ use tauri::{
     menu::{Menu, MenuItem, PredefinedMenuItem},
     tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
 };
+#[cfg(not(windows))]
 use tauri_plugin_notification::NotificationExt;
 #[cfg(windows)]
 use windows_sys::Win32::UI::WindowsAndMessaging::{
@@ -22,12 +23,13 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 alt_icons::include_icons!();
 
 const VID: u16 = 0x320F;
-const PID: u16 = 0x2261;
+const WIRED_MOUSE_PID: u16 = 0x222E;
+const RECEIVER_PID: u16 = 0x2261;
 const USAGE_PAGE: u16 = 0xFF1C;
 const USAGE: u16 = 0x0092;
 const REPORT_ID: u8 = 0x04;
 const READ_COMMAND: u8 = 0x1A;
-const WIRELESS_ROUTE: u8 = 0x02;
+const BATTERY_STATUS_ROUTE: u8 = 0x02;
 const REPORT_LENGTH: usize = 64;
 const TRAY_ID: &str = "battery-monitor";
 const POLL_INTERVAL: Duration = Duration::from_secs(60);
@@ -306,6 +308,7 @@ struct ExecutableIconResult {
     changed: bool,
 }
 
+#[derive(Debug)]
 enum ReadFailure {
     Sleeping,
     NotFound,
@@ -414,7 +417,7 @@ fn make_read_request() -> [u8; REPORT_LENGTH] {
     packet[5] = 0;
     packet[6] = 0;
     packet[7] = 0;
-    packet[32] = WIRELESS_ROUTE;
+    packet[32] = BATTERY_STATUS_ROUTE;
 
     let checksum: u16 = packet[3..32].iter().map(|value| u16::from(*value)).sum();
     packet[1] = checksum as u8;
@@ -424,17 +427,31 @@ fn make_read_request() -> [u8; REPORT_LENGTH] {
 
 fn query_battery() -> Result<BatteryReading, ReadFailure> {
     let api = HidApi::new().map_err(|error| ReadFailure::Hid(error.to_string()))?;
+    query_battery_with_fallback(|product_id| query_battery_device(&api, product_id))
+}
+
+fn query_battery_with_fallback(
+    mut read: impl FnMut(u16) -> Result<BatteryReading, ReadFailure>,
+) -> Result<BatteryReading, ReadFailure> {
+    match read(WIRED_MOUSE_PID) {
+        Ok(reading) => Ok(reading),
+        Err(ReadFailure::NotFound) => read(RECEIVER_PID),
+        Err(wired_failure) => read(RECEIVER_PID).or(Err(wired_failure)),
+    }
+}
+
+fn query_battery_device(api: &HidApi, product_id: u16) -> Result<BatteryReading, ReadFailure> {
     let info = api
         .device_list()
         .find(|info| {
             info.vendor_id() == VID
-                && info.product_id() == PID
+                && info.product_id() == product_id
                 && info.usage_page() == USAGE_PAGE
                 && info.usage() == USAGE
         })
         .ok_or(ReadFailure::NotFound)?;
 
-    let device = info.open_device(&api).map_err(|_| ReadFailure::Busy)?;
+    let device = info.open_device(api).map_err(|_| ReadFailure::Busy)?;
     let request = make_read_request();
     let written = device
         .write(&request)
@@ -505,7 +522,7 @@ fn snapshot_from_result(
             last_known_percentage: Some(reading.percentage),
             charging: Some(reading.charging),
             status: BatteryStatus::Available,
-            message: "Leitura recebida diretamente do receptor USB.".into(),
+            message: "Leitura recebida via USB.".into(),
             updated_at,
             last_success_at: Some(updated_at),
         },
@@ -523,7 +540,7 @@ fn snapshot_from_result(
             last_known_percentage: previous.last_known_percentage,
             charging: None,
             status: BatteryStatus::NotFound,
-            message: "Receptor USB VID_320F/PID_2261 não encontrado.".into(),
+            message: "Conecte o mouse pelo cabo USB ou pelo receptor de 2,4 GHz.".into(),
             updated_at,
             last_success_at: previous.last_success_at,
         },
@@ -541,7 +558,7 @@ fn snapshot_from_result(
             last_known_percentage: previous.last_known_percentage,
             charging: None,
             status: BatteryStatus::Error,
-            message: format!("Falha ao consultar o receptor: {details}"),
+            message: format!("Falha ao consultar a bateria: {details}"),
             updated_at,
             last_success_at: previous.last_success_at,
         },
@@ -598,6 +615,23 @@ fn notify_battery_alert(app: &AppHandle, snapshot: &BatterySnapshot) {
     show_battery_notification(app, title, &body);
 }
 
+#[cfg(windows)]
+fn show_battery_notification(app: &AppHandle, title: &str, body: &str) {
+    // Use the registered app identity even when running from Cargo's target directory.
+    let mut notification = notify_rust::Notification::new();
+    notification
+        .app_id(&app.config().identifier)
+        .summary(title)
+        .body(body);
+
+    tauri::async_runtime::spawn_blocking(move || {
+        if let Err(error) = notification.show() {
+            eprintln!("não foi possível exibir a notificação de bateria: {error}");
+        }
+    });
+}
+
+#[cfg(not(windows))]
 fn show_battery_notification(app: &AppHandle, title: &str, body: &str) {
     if let Err(error) = app.notification().builder().title(title).body(body).show() {
         eprintln!("não foi possível exibir a notificação de bateria: {error}");
@@ -615,7 +649,7 @@ fn tray_label(snapshot: &BatterySnapshot) -> String {
     }
 
     let status = match snapshot.status {
-        BatteryStatus::NotFound => "Receptor não encontrado",
+        BatteryStatus::NotFound => "Dispositivo USB não encontrado",
         BatteryStatus::Busy => "Interface HID ocupada",
         BatteryStatus::Error => "Erro ao ler a bateria",
         BatteryStatus::Sleeping if snapshot.last_known_percentage.is_some() => "Mouse dormindo",
@@ -1127,11 +1161,70 @@ mod tests {
     use super::*;
 
     #[test]
-    fn packet_matches_the_validated_receiver_query() {
+    fn packet_matches_the_validated_battery_query() {
         let packet = make_read_request();
         assert_eq!(&packet[..8], &[0x04, 0x20, 0x00, 0x1A, 0x06, 0, 0, 0]);
         assert_eq!(packet[32], 0x02);
         assert_eq!(packet.len(), 64);
+    }
+
+    #[test]
+    fn battery_query_prefers_the_wired_mouse() {
+        let reading = query_battery_with_fallback(|product_id| {
+            assert_eq!(product_id, WIRED_MOUSE_PID);
+            Ok(BatteryReading {
+                percentage: 72,
+                charging: true,
+            })
+        })
+        .expect("the wired reading should be returned");
+
+        assert_eq!(reading.percentage, 72);
+        assert!(reading.charging);
+    }
+
+    #[test]
+    fn battery_query_falls_back_to_the_receiver() {
+        for failure in [ReadFailure::NotFound, ReadFailure::Busy] {
+            let mut attempts = [
+                (WIRED_MOUSE_PID, Err(failure)),
+                (
+                    RECEIVER_PID,
+                    Ok(BatteryReading {
+                        percentage: 69,
+                        charging: false,
+                    }),
+                ),
+            ]
+            .into_iter();
+
+            let reading = query_battery_with_fallback(|product_id| {
+                let (expected_id, result) = attempts.next().expect("unexpected read attempt");
+                assert_eq!(product_id, expected_id);
+                result
+            })
+            .expect("the receiver reading should be returned");
+
+            assert_eq!(reading.percentage, 69);
+            assert!(!reading.charging);
+        }
+    }
+
+    #[test]
+    fn battery_query_reports_the_failure_for_the_preferred_connection() {
+        let wired_failure = query_battery_with_fallback(|product_id| match product_id {
+            WIRED_MOUSE_PID => Err(ReadFailure::Busy),
+            RECEIVER_PID => Err(ReadFailure::Sleeping),
+            _ => panic!("unexpected product ID"),
+        });
+        assert!(matches!(wired_failure, Err(ReadFailure::Busy)));
+
+        let receiver_failure = query_battery_with_fallback(|product_id| match product_id {
+            WIRED_MOUSE_PID => Err(ReadFailure::NotFound),
+            RECEIVER_PID => Err(ReadFailure::Sleeping),
+            _ => panic!("unexpected product ID"),
+        });
+        assert!(matches!(receiver_failure, Err(ReadFailure::Sleeping)));
     }
 
     #[test]
@@ -1445,7 +1538,7 @@ mod tests {
         );
         for (failure, expected_status) in [
             (ReadFailure::Sleeping, "Mouse dormindo"),
-            (ReadFailure::NotFound, "Receptor não encontrado"),
+            (ReadFailure::NotFound, "Dispositivo USB não encontrado"),
             (ReadFailure::Busy, "Interface HID ocupada"),
             (
                 ReadFailure::Hid("falha de teste".into()),
@@ -1589,12 +1682,10 @@ mod tests {
     #[test]
     #[ignore = "requires a connected and awake Havit MS966WB"]
     fn reads_battery_from_real_hardware() {
-        match query_battery() {
-            Ok(reading) => println!(
-                "Havit MS966WB battery: {}% · charging: {}",
-                reading.percentage, reading.charging
-            ),
-            Err(_) => panic!("could not read the connected mouse battery"),
-        }
+        let reading = query_battery().expect("could not read the connected mouse battery");
+        println!(
+            "Havit MS966WB battery: {}% · charging: {}",
+            reading.percentage, reading.charging
+        );
     }
 }

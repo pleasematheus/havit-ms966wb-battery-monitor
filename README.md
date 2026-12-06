@@ -1,10 +1,10 @@
 # Havit MS966WB Battery Monitor
 
-Aplicativo leve para exibir no tray do Windows a carga do mouse sem fio
-**Havit MS966WB** conectado pelo receptor USB 2.4 GHz.
+Aplicativo leve para exibir no tray do Windows a carga do mouse **Havit MS966WB**
+conectado pelo cabo USB ou pelo receptor de 2,4 GHz.
 
-O monitor consulta o receptor diretamente por HID, sem depender do software
-oficial da Havit, de Python ou de drivers adicionais.
+O monitor usa a interface HID do mouse ou do receptor. Ele funciona sem o software
+oficial da Havit, Python ou drivers adicionais.
 
 ## Recursos
 
@@ -29,11 +29,12 @@ oficial da Havit, de Python ou de drivers adicionais.
 ## Compatibilidade
 
 - Windows 10 ou Windows 11;
-- Havit MS966WB usando o receptor USB;
-- receptor `VID_320F` / `PID_2261`;
-- coleção HID `FF1C/0092`.
+- Havit MS966WB pelo cabo USB (`VID_320F` / `PID_222E`);
+- receptor USB de 2,4 GHz (`VID_320F` / `PID_2261`);
+- coleção HID `FF1C/0092` nas duas conexões.
 
-Bluetooth e conexão USB com fio ainda não são suportados.
+Quando as duas interfaces estão presentes, o monitor tenta ler pelo cabo primeiro.
+Se essa leitura falhar, ele tenta pelo receptor.
 
 ## Desenvolvimento
 
@@ -60,8 +61,8 @@ cargo test --manifest-path .\src-tauri\Cargo.toml
 O frontend usa o Biome para lint, formatação e organização de imports. Para
 aplicar as correções automaticamente, execute `bun run check:fix`.
 
-O teste de hardware é ignorado por padrão. Com o receptor conectado e o mouse
-acordado, ele pode ser executado explicitamente:
+O teste de hardware é ignorado por padrão. Com o mouse acordado e conectado pelo
+cabo ou pelo receptor USB, execute:
 
 ```powershell
 cargo test --manifest-path .\src-tauri\Cargo.toml reads_battery_from_real_hardware -- --ignored --nocapture
@@ -172,16 +173,16 @@ O monitor detecta as mudanças na consulta a cada 60 segundos ou na atualizaçã
 Durante uma leitura atual de carregamento, o menu e o tooltip da bandeja
 exibem **Carregando: N%**. Ao sair desse modo, eles exibem **Bateria: N%**.
 
-No Windows, notificações nativas são associadas corretamente ao aplicativo
-instalado. Durante o desenvolvimento, o sistema pode exibir o nome e o ícone do
-PowerShell no aviso.
+No Windows, o instalador registra o nome e o ícone do aplicativo para os avisos.
+O executável da pasta de compilação usa esse mesmo registro quando o monitor
+está instalado.
 
 O workflow `build-windows.yml` executa as mesmas validações e publica os
 instaladores como artefato de cada execução no GitHub Actions.
 
 ## Protocolo HID
 
-A leitura usa um relatório de 64 bytes na coleção privada do receptor:
+A leitura usa o mesmo relatório de 64 bytes na coleção privada do mouse e do receptor:
 
 | Campo | Valor | Finalidade |
 |---|---:|---|
@@ -189,7 +190,7 @@ A leitura usa um relatório de 64 bytes na coleção privada do receptor:
 | Comando | `0x1A` | leitura de estado |
 | Comprimento | `0x06` | seis bytes |
 | Endereço | `0x0000` | estado de energia |
-| Byte 32 | `0x02` | rota do dispositivo sem fio |
+| Byte 32 | `0x02` | rota da consulta de bateria |
 | Resposta, byte 8 | `0–100` | porcentagem da bateria |
 | Resposta, byte 9 | `0x00` / `0x01` | usando a bateria / carregando pelo cabo |
 
