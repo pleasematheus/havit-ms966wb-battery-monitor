@@ -77,6 +77,7 @@ Var PassiveMode
 Var UpdateMode
 Var NoShortcutMode
 Var WixMode
+Var InPlaceUpgrade
 Var OldMainBinaryName
 
 Name "${PRODUCTNAME}"
@@ -189,6 +190,9 @@ VIAddVersionKey "ProductVersion" "${VERSION}"
 Var ReinstallPageCheck
 Page custom PageReinstall PageLeaveReinstall
 Function PageReinstall
+  StrCpy $InPlaceUpgrade 0
+  StrCpy $WixMode 0
+
   ; Uninstall previous WiX installation if exists.
   ;
   ; A WiX installer stores the installation info in registry
@@ -243,11 +247,18 @@ Function PageReinstall
     !insertmacro MUI_HEADER_TEXT "$(alreadyInstalled)" "$(chooseMaintenanceOption)"
   ; Upgrading
   ${ElseIf} $R0 = 1
+    ${If} $WixMode <> 1
+      ReadRegStr $R4 SHCTX "${MANUPRODUCTKEY}" ""
+      ${If} $R4 != ""
+      ${AndIf} $INSTDIR == $R4
+        StrCpy $InPlaceUpgrade 1
+      ${EndIf}
+      Abort
+    ${EndIf}
+
     StrCpy $R1 "$(olderOrUnknownVersionInstalled)"
     StrCpy $R2 "$(uninstallBeforeInstalling)"
     StrCpy $R3 "$(dontUninstall)"
-    ; Prefer an in-place upgrade so the new installer does not depend on the old uninstaller.
-    StrCpy $ReinstallPageCheck 2
     !insertmacro MUI_HEADER_TEXT "$(alreadyInstalled)" "$(choowHowToInstall)"
   ; Downgrading
   ${ElseIf} $R0 = -1
@@ -326,7 +337,7 @@ Function PageLeaveReinstall
     Goto reinst_done
   ${EndIf}
 
-  ; $R0 holds whether same(0)/upgrading(1)/downgrading(-1) version
+  ; NSIS upgrades skip this page. $R0 holds whether the version is the same(0) or older(-1).
   ; $R1 holds the radio buttons state:
   ;   1 => first choice was selected
   ;   0 => second choice was selected
@@ -335,12 +346,6 @@ Function PageLeaveReinstall
       Goto reinst_done
     ${Else}                    ; User chose to uninstall
       Goto reinst_uninstall
-    ${EndIf}
-  ${ElseIf} $R0 = 1 ; Upgrading
-    ${If} $R1 = 1              ; User chose to uninstall
-      Goto reinst_uninstall
-    ${Else}
-      Goto reinst_done         ; User chose NOT to uninstall
     ${EndIf}
   ${ElseIf} $R0 = -1 ; Downgrading
     ${If} $R1 = 1              ; User chose to uninstall
@@ -351,19 +356,30 @@ Function PageLeaveReinstall
   ${EndIf}
 
   reinst_uninstall:
-    HideWindow
     ClearErrors
 
     ${If} $WixMode = 1
+      HideWindow
       ReadRegStr $R1 HKLM "$R6" "UninstallString"
       ExecWait '$R1' $0
     ${Else}
       ReadRegStr $4 SHCTX "${MANUPRODUCTKEY}" ""
       ReadRegStr $R1 SHCTX "${UNINSTKEY}" "UninstallString"
-      ${IfThen} $UpdateMode = 1 ${|} StrCpy $R1 "$R1 /UPDATE" ${|} ; append /UPDATE
-      ${IfThen} $PassiveMode = 1 ${|} StrCpy $R1 "$R1 /P" ${|} ; append /P
-      StrCpy $R1 "$R1 _?=$4" ; append uninstall directory
-      ExecWait '$R1' $0
+      ${If} $4 == ""
+      ${OrIf} $R1 == ""
+        MessageBox MB_ICONEXCLAMATION "$(unableToUninstall)"
+        Abort
+      ${EndIf}
+
+      ${If} $R0 = -1
+        ; Replace the installed version while preserving shortcuts, autostart and app data.
+        StrCpy $R1 "$R1 /S /UPDATE"
+      ${Else}
+        HideWindow
+        ${IfThen} $PassiveMode = 1 ${|} StrCpy $R1 "$R1 /P" ${|}
+      ${EndIf}
+
+      ExecWait '$R1 _?=$4' $0
     ${EndIf}
 
     BringToFront
@@ -378,8 +394,10 @@ Function PageLeaveReinstall
         Abort
       ${EndIf}
 
-      ; User cancelled NSIS uninstaller? return to select un/reinstall page
-      ${If} $0 = 1
+      ; Return to the maintenance page if the interactive NSIS uninstaller was cancelled.
+      ${If} $WixMode <> 1
+      ${AndIf} $R0 = 0
+      ${AndIf} $0 = 1
         Abort
       ${EndIf}
 
@@ -391,7 +409,7 @@ Function PageLeaveReinstall
 FunctionEnd
 
 ; 5. Choose install directory page
-!define MUI_PAGE_CUSTOMFUNCTION_PRE SkipIfPassive
+!define MUI_PAGE_CUSTOMFUNCTION_PRE SkipInstallDirectory
 !insertmacro MUI_PAGE_DIRECTORY
 
 ; 6. Start menu shortcut page
@@ -408,10 +426,6 @@ Var AppStartMenuFolder
 !insertmacro MUI_PAGE_INSTFILES
 
 ; 8. Finish page
-;
-; Don't auto jump to finish page after installation page,
-; because the installation page has useful info that can be used debug any issues with the installer.
-!define MUI_FINISHPAGE_NOAUTOCLOSE
 ; Use show readme button in the finish page as a button create a desktop shortcut
 !define MUI_FINISHPAGE_SHOWREADME
 !define MUI_FINISHPAGE_SHOWREADME_TEXT "$(createDesktop)"
@@ -913,6 +927,12 @@ FunctionEnd
 
 Function SkipIfPassive
   ${IfThen} $PassiveMode = 1  ${|} Abort ${|}
+FunctionEnd
+Function SkipInstallDirectory
+  ${If} $PassiveMode = 1
+  ${OrIf} $InPlaceUpgrade = 1
+    Abort
+  ${EndIf}
 FunctionEnd
 Function un.SkipIfPassive
   ${IfThen} $PassiveMode = 1  ${|} Abort ${|}

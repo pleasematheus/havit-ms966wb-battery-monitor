@@ -1,6 +1,6 @@
 [package]
 name = "havit-ms966wb-battery-monitor"
-version = "1.2.4"
+version = "1.2.5"
 description = "Windows battery monitor for the Havit MS966WB wireless mouse"
 edition = "2024"
 license = "MIT"

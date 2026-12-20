@@ -52,6 +52,7 @@ enum BatteryStatus {
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct BatterySnapshot {
+    sequence: u64,
     percentage: Option<u8>,
     last_known_percentage: Option<u8>,
     charging: Option<bool>,
@@ -64,6 +65,7 @@ struct BatterySnapshot {
 impl BatterySnapshot {
     fn initial() -> Self {
         Self {
+            sequence: 0,
             percentage: None,
             last_known_percentage: None,
             charging: None,
@@ -515,9 +517,11 @@ fn snapshot_from_result(
     previous: &BatterySnapshot,
     result: Result<BatteryReading, ReadFailure>,
 ) -> BatterySnapshot {
+    let sequence = previous.sequence + 1;
     let updated_at = now_ms();
     match result {
         Ok(reading) => BatterySnapshot {
+            sequence,
             percentage: Some(reading.percentage),
             last_known_percentage: Some(reading.percentage),
             charging: Some(reading.charging),
@@ -527,6 +531,7 @@ fn snapshot_from_result(
             last_success_at: Some(updated_at),
         },
         Err(ReadFailure::Sleeping) => BatterySnapshot {
+            sequence,
             percentage: None,
             last_known_percentage: previous.last_known_percentage,
             charging: None,
@@ -536,6 +541,7 @@ fn snapshot_from_result(
             last_success_at: previous.last_success_at,
         },
         Err(ReadFailure::NotFound) => BatterySnapshot {
+            sequence,
             percentage: None,
             last_known_percentage: previous.last_known_percentage,
             charging: None,
@@ -545,6 +551,7 @@ fn snapshot_from_result(
             last_success_at: previous.last_success_at,
         },
         Err(ReadFailure::Busy) => BatterySnapshot {
+            sequence,
             percentage: None,
             last_known_percentage: previous.last_known_percentage,
             charging: None,
@@ -554,6 +561,7 @@ fn snapshot_from_result(
             last_success_at: previous.last_success_at,
         },
         Err(ReadFailure::Protocol(details)) | Err(ReadFailure::Hid(details)) => BatterySnapshot {
+            sequence,
             percentage: None,
             last_known_percentage: previous.last_known_percentage,
             charging: None,
@@ -726,6 +734,7 @@ fn show_main_window<R: Runtime>(app: &AppHandle<R>) {
         let _ = window.unminimize();
         let _ = window.show();
         let _ = window.set_focus();
+        let _ = window.emit_to("main", "monitor-window-shown", ());
     }
 }
 
@@ -1518,10 +1527,12 @@ mod tests {
             }),
         );
 
+        assert_eq!(charging.sequence, 1);
         assert_eq!(charging.percentage, Some(90));
         assert_eq!(charging.charging, Some(true));
 
         let unavailable = snapshot_from_result(&charging, Err(ReadFailure::Sleeping));
+        assert_eq!(unavailable.sequence, 2);
         assert_eq!(unavailable.percentage, None);
         assert_eq!(unavailable.last_known_percentage, Some(90));
         assert_eq!(unavailable.charging, None);
